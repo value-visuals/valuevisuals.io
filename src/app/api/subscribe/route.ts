@@ -1,28 +1,68 @@
-import { NextResponse } from "next/server";
-import { getApiUrl } from "@/lib/getApiUrl";
+import { NextRequest, NextResponse } from "next/server";
+import { EMAIL_PATTERN, SUBSCRIPTION_INTERESTS } from "@/lib/subscription";
 
-export async function POST(req: Request) {
+export const runtime = "nodejs";
+const allowedInterests = new Set<string>(SUBSCRIPTION_INTERESTS.map(({ id }) => id));
+const respond = (status: number, error?: string) => NextResponse.json(
+  error ? { error } : { ok: true },
+  { status, headers: { "Cache-Control": "no-store" } },
+);
+
+async function readSmallJson(req: NextRequest): Promise<unknown> {
+  const reader = req.body?.getReader();
+  if (!reader) throw new Error("Missing body");
+  let length = 0;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let body = "";
   try {
-    const payload = await req.json(); // e.g. { email }
-    const base = getApiUrl().replace(/\/$/, "");
-    const target = `${base}/api/subscribe`;
-
-    const upstream = await fetch(target, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-
-    const contentType = upstream.headers.get("content-type") ?? "application/json";
-    const text = await upstream.text();
-
-    return new NextResponse(text, {
-      status: upstream.status,
-      headers: { "Content-Type": contentType },
-    });
-  } catch (err) {
-    console.error("Proxy error:", err);
-    return NextResponse.json({ error: "Upstream request failed" }, { status: 502 });
-  }
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > 8192) { await reader.cancel(); throw new Error("Body too large"); }
+      body += decoder.decode(value, { stream: true });
+    }
+    body += decoder.decode();
+    return JSON.parse(body);
+  } finally { reader.releaseLock(); }
 }
 
+export async function POST(req: NextRequest) {
+  const apiUrl =
+    process.env.LOCAL_TESTING?.trim().toLowerCase() === "true"
+      ? process.env.TEST_API_URL
+      : process.env.PROD_API_URL;
+
+  if (!apiUrl?.trim()) {
+    throw new Error("API URL is not configured");
+  }
+
+const target = `${apiUrl.trim().replace(/\/+$/, "")}/api/subscribe`;
+
+  if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return respond(415, "Expected JSON");
+
+  let data: unknown;
+  try { data = await readSmallJson(req); } catch { return respond(400, "Invalid request"); }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return respond(400, "Invalid request");
+  const { email, interests } = data as Record<string, unknown>;
+  const normalized = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (!EMAIL_PATTERN.test(normalized) || normalized.length > 254 || normalized.includes("/") ||
+      !Array.isArray(interests) || interests.length < 1 || interests.length > allowedInterests.size ||
+      !interests.every(i => typeof i === "string" && allowedInterests.has(i)) ||
+      new Set(interests).size !== interests.length) return respond(400, "Invalid subscription details");
+
+  try {
+    const saved = await fetch(target, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: normalized, interests }),
+      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000),
+    });
+    if (!saved.ok) {
+      const status = saved.status === 429 ? 429 : saved.status === 400 ? 400 : 502;
+      return respond(status, "Subscription could not be saved");
+    }
+    return respond(200);
+  } catch {
+    return respond(502, "Subscription service unavailable");
+  }
+}
