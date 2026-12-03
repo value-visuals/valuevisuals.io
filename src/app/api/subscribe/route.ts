@@ -28,9 +28,16 @@ async function readSmallJson(req: NextRequest): Promise<unknown> {
 }
 
 export async function POST(req: NextRequest) {
-  const target = process.env.LOCAL_TESTING?.trim().toLowerCase() === "true"
-    ? "http://localhost:5015/api/subscribe"
-    : "https://api.valuevisuals.io/api/subscribe";
+  const apiUrl =
+    process.env.LOCAL_TESTING?.trim().toLowerCase() === "true"
+      ? process.env.TEST_API_URL
+      : process.env.PROD_API_URL;
+
+  if (!apiUrl?.trim()) {
+    throw new Error("API URL is not configured");
+  }
+
+const target = `${apiUrl.trim().replace(/\/+$/, "")}/api/subscribe`;
 
   if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return respond(415, "Expected JSON");
 
