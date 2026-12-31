@@ -1,56 +1,53 @@
 # syntax=docker/dockerfile:1.7
 
-##############################################
-# Next.js 15 + React 19 production image
-# - Build with devDependencies available
-# - Prune to prod deps for runtime
-##############################################
+FROM node:22.23.4-alpine AS base
 
-# 1) Install ALL dependencies (incl. dev) for building
-FROM node:20-bookworm-slim AS deps-dev
-WORKDIR /app
-ENV NODE_ENV=development
-COPY package.json package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci
+RUN apk add --no-cache libc6-compat
 
-# 2) Build the app using the full node_modules (typescript available)
-FROM node:20-bookworm-slim AS builder
 WORKDIR /app
-ENV NODE_ENV=production
+
 ENV NEXT_TELEMETRY_DISABLED=1
+
+# Install build dependencies
+FROM base AS deps-dev
+ENV NODE_ENV=development
+
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+
+# Build application
+FROM base AS builder
+ENV NODE_ENV=production
+
+ARG NEXT_PUBLIC_CLOUDFLARE_TURNSTILE_SITE_KEY
+ENV NEXT_PUBLIC_CLOUDFLARE_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_CLOUDFLARE_TURNSTILE_SITE_KEY
+
 COPY --from=deps-dev /app/node_modules ./node_modules
 COPY . .
-# Uses your script: "next build --turbopack"
-RUN --mount=type=cache,target=/root/.npm \
-    npm run build
 
-# 3) Install PRODUCTION-ONLY dependencies in a clean layer
-FROM node:20-bookworm-slim AS prod-deps
-WORKDIR /app
+RUN --mount=type=cache,target=/root/.npm npm run build
+
+# Install production dependencies
+FROM base AS prod-deps
 ENV NODE_ENV=production
+
 COPY package.json package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
 
-# 4) Minimal runtime image
-FROM node:20-bookworm-slim AS runner
-WORKDIR /app
+# Production runtime
+FROM base AS runner
 ENV NODE_ENV=production
-ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3010
 
-# Use the built-in non-root 'node' user to avoid UID warnings
-USER root
-COPY --from=prod-deps /app/node_modules ./node_modules
-COPY --from=builder   /app/.next        ./.next
-COPY --from=builder   /app/public       ./public
-COPY --from=builder   /app/package.json ./package.json
-# (Optional) include next.config file if you have one:
-# COPY --from=builder /app/next.config.* ./  || true
+COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/.next ./.next
+COPY --from=builder --chown=node:node /app/public ./public
+COPY --from=builder --chown=node:node /app/package.json ./package.json
 
-# Switch to non-root user
+RUN chown node:node /app
+
 USER node
 
 EXPOSE 3010
+
 CMD ["npm", "run", "start", "--", "-p", "3010"]
