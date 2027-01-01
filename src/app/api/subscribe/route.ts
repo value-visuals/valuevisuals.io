@@ -14,6 +14,7 @@ async function readSmallJson(req: NextRequest): Promise<unknown> {
   let length = 0;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let body = "";
+
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -28,39 +29,42 @@ async function readSmallJson(req: NextRequest): Promise<unknown> {
 }
 
 export async function POST(req: NextRequest) {
-  const apiUrl =
-    process.env.LOCAL_TESTING?.trim().toLowerCase() === "true"
-      ? process.env.TEST_API_URL
-      : process.env.PROD_API_URL;
-
-  if (!apiUrl?.trim()) {
-    throw new Error("API URL is not configured");
-  }
-
-const target = `${apiUrl.trim().replace(/\/+$/, "")}/api/subscribe`;
+  const apiUrl = process.env.LOCAL_TESTING?.trim().toLowerCase() === "true" ? process.env.TEST_API_URL : process.env.PROD_API_URL;
+  if (!apiUrl?.trim()) throw new Error("API URL is not configured");
+  const target = `${apiUrl.trim().replace(/\/+$/, "")}/api/subscribe`;
 
   if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return respond(415, "Expected JSON");
 
   let data: unknown;
   try { data = await readSmallJson(req); } catch { return respond(400, "Invalid request"); }
   if (!data || typeof data !== "object" || Array.isArray(data)) return respond(400, "Invalid request");
-  const { email, interests } = data as Record<string, unknown>;
+
+  const { email, interests, turnstileToken } = data as Record<string, unknown>;
   const normalized = typeof email === "string" ? email.trim().toLowerCase() : "";
+
   if (!EMAIL_PATTERN.test(normalized) || normalized.length > 254 || normalized.includes("/") ||
       !Array.isArray(interests) || interests.length < 1 || interests.length > allowedInterests.size ||
       !interests.every(i => typeof i === "string" && allowedInterests.has(i)) ||
       new Set(interests).size !== interests.length) return respond(400, "Invalid subscription details");
 
+  if (typeof turnstileToken !== "string" || !turnstileToken.trim() || turnstileToken.length > 2048) return respond(403, "Human verification required");
+
   try {
     const saved = await fetch(target, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: normalized, interests }),
+      body: JSON.stringify({ email: normalized, interests, turnstileToken }),
       cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000),
     });
+
     if (!saved.ok) {
+      if (saved.status === 403) return respond(403, "Human verification failed");
+      if (saved.status === 422) return respond(422, "Email domain could not be verified");
+      if (saved.status === 503) return respond(503, "Form verification is temporarily unavailable");
+
       const status = saved.status === 429 ? 429 : saved.status === 400 ? 400 : 502;
       return respond(status, "Subscription could not be saved");
     }
+
     return respond(200);
   } catch {
     return respond(502, "Subscription service unavailable");
