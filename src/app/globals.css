@@ -74,6 +74,10 @@ button, fieldset { margin: 0; }
 .landing-coverage-footer .landing-text-link { font-size: 11px; color: var(--foreground); }
 .landing-footer { padding-top: 16px; margin-top: 23px; align-items: center; line-height: 1.5; }
 .landing-footer nav { display: flex; align-items: center; gap: 18px; }
+@media (max-width: 800px), (pointer: coarse) {
+  html:has(.landing-email input:focus) { scroll-behavior: auto; }
+  .auth-field.landing-email input { font-size: 16px; }
+}
 @media (max-width: 1000px) {
   .landing-top { gap: 28px; }
   .landing-asset { padding: 15px 11px; gap: 7px; }
